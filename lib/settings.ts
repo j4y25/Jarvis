@@ -1,3 +1,4 @@
+import { cookies } from "next/headers";
 import { db } from "./db";
 import { decryptSecret, encryptSecret, maskSecret } from "./auth";
 import type {
@@ -45,8 +46,23 @@ export type ResolvedRuntimeConfig = {
   sources: Record<string, "user" | "env" | "none">;
 };
 
+async function readSettingsCookie(userId: string): Promise<Record<string, unknown> | null> {
+  try {
+    const raw = (await cookies()).get("jarvis_cfg")?.value;
+    if (!raw) return null;
+    const dec = decryptSecret(raw);
+    if (!dec) return null;
+    const parsed = JSON.parse(dec) as Record<string, unknown>;
+    if (parsed.userId !== userId) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export async function getResolvedConfig(userId: string): Promise<ResolvedRuntimeConfig> {
-  const doc = await (await db()).collection("settings").findOne({ userId });
+  const dbDoc = await (await db()).collection("settings").findOne({ userId });
+  const doc = dbDoc ?? (await readSettingsCookie(userId));
   const stored = (doc?.providers ?? {}) as StoredProviderSecrets;
   const env = process.env;
 
@@ -234,8 +250,9 @@ export type SaveSettingsPayload = {
 };
 
 export async function saveUserSettings(userId: string, body: SaveSettingsPayload) {
-  const col = (await db()).collection("settings");
-  const existing = await col.findOne({ userId });
+  const d = await db();
+  const col = d.collection("settings");
+  const existing = (await col.findOne({ userId })) ?? (await readSettingsCookie(userId));
   const prevProviders = (existing?.providers ?? {}) as StoredProviderSecrets;
   const nextProviders: StoredProviderSecrets = { ...prevProviders };
 
@@ -301,5 +318,26 @@ export async function saveUserSettings(userId: string, body: SaveSettingsPayload
   };
 
   await col.updateOne({ userId }, { $set: updateDoc }, { upsert: true });
+
+  if (d.engine === "local-vault") {
+    try {
+      const compact = { ...updateDoc, customInstructions: updateDoc.customInstructions.slice(0, 600) };
+      const enc = encryptSecret(JSON.stringify(compact));
+      if (enc.length < 3800) {
+        (await cookies()).set("jarvis_cfg", enc, {
+          httpOnly: true,
+          sameSite: "lax",
+          secure:
+            process.env.NODE_ENV === "production" &&
+            (Boolean(process.env.VERCEL) || Boolean(process.env.APP_URL?.startsWith("https://"))),
+          maxAge: 14 * 86400,
+          path: "/",
+        });
+      }
+    } catch {
+      /* ignore cookie write outside request scope */
+    }
+  }
+
   return getUserSettingsPublic(userId);
 }

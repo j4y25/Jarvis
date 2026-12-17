@@ -3,6 +3,7 @@ import {
   scryptSync,
   timingSafeEqual,
   createHash,
+  createHmac,
   createCipheriv,
   createDecipheriv,
 } from "crypto";
@@ -91,14 +92,60 @@ export function maskSecret(secret: string | undefined): string {
   return `${secret.slice(0, 4)}••••${secret.slice(-4)}`;
 }
 
-export async function startSession(userId: string) {
-  const token = randomBytes(32).toString("hex");
-  await (await db()).collection("sessions").insertOne({
-    token: sha(token),
-    userId,
-    expires: new Date(Date.now() + 14 * 864e5),
-  });
-  (await cookies()).set("session", token, {
+export type SessionPayload = {
+  _id: string;
+  email: string;
+  name: string;
+  isLocalGuest?: boolean;
+  exp: number;
+};
+
+export function signSessionToken(payload: Omit<SessionPayload, "exp">, ttlMs = 14 * 864e5): string {
+  const full: SessionPayload = { ...payload, exp: Date.now() + ttlMs };
+  const body = Buffer.from(JSON.stringify(full), "utf8").toString("base64url");
+  const sig = createHmac("sha256", getMasterKey()).update(body).digest("base64url");
+  return `${body}.${sig}`;
+}
+
+export function verifySessionToken(token: string | undefined): SessionPayload | null {
+  if (!token || !token.includes(".")) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  if (!body || !sig) return null;
+  try {
+    const expected = createHmac("sha256", getMasterKey()).update(body).digest("base64url");
+    const a = Buffer.from(sig, "utf8");
+    const b = Buffer.from(expected, "utf8");
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+    const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as SessionPayload;
+    if (!parsed?._id || !parsed.exp || parsed.exp <= Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function startSession(
+  userOrId: string | { _id: string; email: string; name: string; isLocalGuest?: boolean }
+) {
+  const profile =
+    typeof userOrId === "string"
+      ? { _id: userOrId, email: "", name: "Commander", isLocalGuest: false }
+      : userOrId;
+
+  const signedToken = signSessionToken(profile);
+  const d = await db();
+  await d
+    .collection("sessions")
+    .insertOne({
+      token: sha(signedToken),
+      userId: profile._id,
+      expires: new Date(Date.now() + 14 * 864e5),
+    })
+    .catch(() => {});
+
+  (await cookies()).set("session", signedToken, {
     httpOnly: true,
     sameSite: "lax",
     secure:
@@ -113,26 +160,63 @@ export async function endSession() {
   const jar = await cookies();
   const val = jar.get("session")?.value;
   if (val) {
-    await (await db()).collection("sessions").deleteOne({ token: sha(val) });
+    await (await db())
+      .collection("sessions")
+      .deleteOne({ token: sha(val) })
+      .catch(() => {});
   }
   jar.delete("session");
 }
 
 export async function currentUser(): Promise<string | null> {
-  const token = (await cookies()).get("session")?.value;
-  if (!token) return null;
-  const s = await (await db())
-    .collection("sessions")
-    .findOne({ token: sha(token), expires: { $gt: new Date() } });
-  return s ? String(s.userId) : null;
+  const profile = await currentUserProfile();
+  return profile?._id ?? null;
 }
 
 export async function currentUserProfile(): Promise<UserProfile | null> {
-  const userId = await currentUser();
-  if (!userId) return null;
-  const u = await (await db())
+  const token = (await cookies()).get("session")?.value;
+  if (!token) return null;
+
+  const verified = verifySessionToken(token);
+  const d = await db();
+
+  if (verified) {
+    if (d.engine !== "local-vault") {
+      const u = await d
+        .collection("users")
+        .findOne(
+          { _id: verified._id },
+          { projection: { email: 1, name: 1, isLocalGuest: 1, createdAt: 1 } }
+        );
+      if (u) {
+        return {
+          _id: String(u._id),
+          email: String(u.email ?? verified.email),
+          name: String(u.name ?? verified.name),
+          isLocalGuest: Boolean(u.isLocalGuest ?? verified.isLocalGuest),
+          createdAt: u.createdAt ? new Date(String(u.createdAt)).toISOString() : undefined,
+        };
+      }
+    }
+    return {
+      _id: verified._id,
+      email: verified.email,
+      name: verified.name,
+      isLocalGuest: verified.isLocalGuest,
+    };
+  }
+
+  // Legacy opaque session token lookup
+  const s = await d
+    .collection("sessions")
+    .findOne({ token: sha(token), expires: { $gt: new Date() } });
+  if (!s) return null;
+  const u = await d
     .collection("users")
-    .findOne({ _id: userId }, { projection: { email: 1, name: 1, isLocalGuest: 1, createdAt: 1 } });
+    .findOne(
+      { _id: String(s.userId) },
+      { projection: { email: 1, name: 1, isLocalGuest: 1, createdAt: 1 } }
+    );
   if (!u) return null;
   return {
     _id: String(u._id),

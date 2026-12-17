@@ -55,7 +55,9 @@ export async function POST(req: Request) {
       ? await convos.findOne({ _id: body.id, userId })
       : null;
 
-  if (body.id && !existing) return fail("Conversation not found.", 404);
+  if (body.id && !existing && d.engine !== "local-vault") {
+    return fail("Conversation not found.", 404);
+  }
 
   const day = new Date().toISOString().slice(0, 10);
   const limit = Number(process.env.DAILY_LIMIT || 200);

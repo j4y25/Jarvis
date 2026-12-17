@@ -7,7 +7,16 @@ import os from "node:os";
 import { stripWakeWord, matchVoiceCommand } from "../lib/commands";
 import { evaluateMath, parseTimerDuration, safeCalculate } from "../lib/tools";
 import { createVaultDbForTest } from "../lib/db";
-import { decryptSecret, encryptSecret, hash, maskSecret, sameOrigin, verify } from "../lib/auth";
+import {
+  decryptSecret,
+  encryptSecret,
+  hash,
+  maskSecret,
+  sameOrigin,
+  signSessionToken,
+  verify,
+  verifySessionToken,
+} from "../lib/auth";
 
 test("stripWakeWord detects wake phrases and isolates bare wake", () => {
   assert.deepEqual(stripWakeWord("Hey Jarvis set a timer for 5 minutes"), {
@@ -160,4 +169,15 @@ test("Auth password hashing, secret encryption, and sameOrigin", () => {
     headers: { origin: "https://evil.example", host: "localhost:3000" },
   });
   assert.equal(sameOrigin(evilReq), false);
+
+  const sessionToken = signSessionToken({
+    _id: "000000000000000000000001",
+    email: "operator@jarvis.local",
+    name: "Local Commander",
+    isLocalGuest: true,
+  });
+  const verified = verifySessionToken(sessionToken);
+  assert.equal(verified?._id, "000000000000000000000001");
+  assert.equal(verified?.name, "Local Commander");
+  assert.equal(verifySessionToken(`${sessionToken}tampered`), null);
 });

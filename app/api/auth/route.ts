@@ -30,11 +30,12 @@ export async function POST(req: Request) {
 
   if (mode === "demo") {
     const demoEmail = "operator@jarvis.local";
+    const fixedDemoId = "000000000000000000000001";
     let user = await users.findOne({ email: demoEmail });
-    let userId = user ? String(user._id) : "";
+    let userId = user ? String(user._id) : fixedDemoId;
     if (!user) {
       const res = await users.insertOne({
-        _id: makeId(),
+        _id: fixedDemoId,
         email: demoEmail,
         name: "Local Commander",
         password: hash(makeId() + makeId()),
@@ -44,7 +45,12 @@ export async function POST(req: Request) {
       });
       userId = res.insertedId;
     }
-    await startSession(userId);
+    await startSession({
+      _id: userId,
+      email: demoEmail,
+      name: String(user?.name ?? "Local Commander"),
+      isLocalGuest: true,
+    });
     return Response.json({ ok: true, mode: "demo" });
   }
 
@@ -79,7 +85,12 @@ export async function POST(req: Request) {
         isLocalGuest: false,
         createdAt: new Date(),
       });
-      await startSession(r.insertedId);
+      await startSession({
+        _id: r.insertedId,
+        email: key,
+        name: displayName,
+        isLocalGuest: false,
+      });
     } catch (e) {
       if ((e as { code?: number }).code === 11000) {
         return fail("An account with that email already exists.");
@@ -91,7 +102,12 @@ export async function POST(req: Request) {
     if (!u || !verify(password, String(u.password ?? ""))) {
       return fail("Email or password is incorrect.", 401);
     }
-    await startSession(String(u._id));
+    await startSession({
+      _id: String(u._id),
+      email: String(u.email ?? key),
+      name: String(u.name ?? key.split("@")[0]),
+      isLocalGuest: Boolean(u.isLocalGuest),
+    });
   }
   return Response.json({ ok: true });
 }
@@ -104,6 +120,7 @@ export async function PATCH(req: Request) {
   const name = typeof body.name === "string" ? body.name.trim().slice(0, 60) : "";
   if (!name) return fail("Name cannot be empty.");
   await (await db()).collection("users").updateOne({ _id: profile._id }, { $set: { name } });
+  await startSession({ ...profile, name });
   return Response.json({ ok: true, name });
 }
 
