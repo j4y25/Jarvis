@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": ".jarvis-data/test-out",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "rootDir": "."
+  },
+  "include": ["tests/**/*.ts", "lib/**/*.ts"]
+}
