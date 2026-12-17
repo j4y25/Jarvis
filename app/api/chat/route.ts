@@ -55,7 +55,7 @@ export async function POST(req: Request) {
       ? await convos.findOne({ _id: body.id, userId })
       : null;
 
-  if (body.id && !existing && d.engine !== "local-vault") {
+  if (body.id && !validId(body.id)) {
     return fail("Conversation not found.", 404);
   }
 
@@ -72,8 +72,15 @@ export async function POST(req: Request) {
     return fail("Daily message limit reached.", 429);
   }
 
-  const convoId = existing?._id ? String(existing._id) : makeId();
+  const convoId =
+    existing?._id ? String(existing._id) : body.id && validId(body.id) ? body.id : makeId();
   let priorMessages = existing?.messages ?? [];
+  if (
+    priorMessages.length === 0 &&
+    Array.isArray((body as { clientHistory?: Msg[] }).clientHistory)
+  ) {
+    priorMessages = (body as { clientHistory?: Msg[] }).clientHistory!.slice(-16);
+  }
   if (
     typeof body.trimToIndex === "number" &&
     body.trimToIndex >= 0 &&

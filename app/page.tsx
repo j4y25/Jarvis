@@ -33,7 +33,20 @@ import { MarkdownView } from "@/components/MarkdownView";
 import { SettingsModal } from "@/components/SettingsModal";
 import { ToolResultCard } from "@/components/ToolResultCard";
 import { useJarvisVoice } from "@/hooks/useJarvisVoice";
-import { formatDuration, matchVoiceCommand, parseTimerDuration } from "@/lib/commands";
+import {
+  clientMakeId,
+  deleteLocalChat,
+  loadLocalChats,
+  mergeConversationLists,
+  patchLocalChat,
+  upsertLocalChat,
+} from "@/lib/client-store";
+import {
+  formatDuration,
+  matchVoiceCommand,
+  parseTimerDuration,
+  stripWakeWord,
+} from "@/lib/commands";
 import {
   DEFAULT_FREE_MODELS,
   ensurePuterSession,
@@ -151,8 +164,10 @@ export default function Home() {
       usage: { used: number; limit: number };
       db: { engine: string; detail: string };
     };
+    const isPersistentDb = d.db?.engine === "mongodb" || d.db?.engine === "upstash-redis";
+    const localChats = loadLocalChats(d.user._id);
     setAuthed(true);
-    setItems(d.items ?? []);
+    setItems(mergeConversationLists(d.items ?? [], localChats, isPersistentDb));
     setModels(d.models ?? []);
     setSettings(d.settings);
     setUser(d.user);
@@ -269,9 +284,14 @@ export default function Home() {
     [voiceSettings.reviewBeforeSend]
   );
 
+  const onWakeOnly = useCallback(() => {
+    setStatusBanner("Yes, I'm listening...");
+  }, []);
+
   const voice = useJarvisVoice({
     settings: voiceSettings,
     onTranscript: onVoiceTranscript,
+    onWakeOnly,
   });
 
   useEffect(() => {
@@ -354,15 +374,25 @@ export default function Home() {
         setMsgs([]);
         return;
       }
+      const localMatch = user ? loadLocalChats(user._id).find((c) => c._id === next) : undefined;
+      if (localMatch?.messages?.length) {
+        setMsgs(localMatch.messages);
+      }
       const r = await fetch(`/api/conversations?id=${next}`);
       if (!r.ok) {
-        setError("Could not load conversation.");
+        if (!localMatch) setError("Could not load conversation.");
         return;
       }
       const data = (await r.json()) as { messages?: Msg[] };
-      setMsgs(data.messages ?? []);
+      const serverMsgs = data.messages ?? [];
+      if (!localMatch || serverMsgs.length >= localMatch.messages.length) {
+        setMsgs(serverMsgs);
+        if (user && serverMsgs.length > 0) {
+          upsertLocalChat(user._id, { _id: next, messages: serverMsgs });
+        }
+      }
     },
-    [busy]
+    [busy, user]
   );
 
   const executeClientAction = useCallback(
@@ -420,6 +450,9 @@ export default function Home() {
 
       const baseMsgs =
         typeof opts?.trimToIndex === "number" ? msgs.slice(0, opts.trimToIndex) : msgs;
+      const convoId = id ?? clientMakeId();
+      if (!id) setId(convoId);
+
       const userMsg: Msg = {
         role: "user",
         content,
@@ -427,6 +460,9 @@ export default function Home() {
       };
       const withUser = [...baseMsgs, userMsg];
       setMsgs(withUser);
+      if (user?._id) {
+        upsertLocalChat(user._id, { _id: convoId, model, messages: withUser });
+      }
 
       abortRef.current = new AbortController();
       let assistantText = "";
@@ -436,39 +472,57 @@ export default function Home() {
       let latencyMs: number | undefined;
       const startedAt = Date.now();
 
+      const buildFinalMsgs = () => [
+        ...withUser,
+        {
+          role: "assistant" as const,
+          content: assistantText,
+          model: usedModel,
+          tools: collectedTools.length ? [...collectedTools] : undefined,
+          actions: collectedActions.length ? [...collectedActions] : undefined,
+          latencyMs,
+        },
+      ];
+
       const syncAssistant = () => {
-        setMsgs([
+        setMsgs(buildFinalMsgs());
+      };
+
+      const persistLocalAndServer = async (finalModel: string, finalText: string, sendToServer: boolean) => {
+        const finalMsgs = [
           ...withUser,
           {
-            role: "assistant",
-            content: assistantText,
-            model: usedModel,
+            role: "assistant" as const,
+            content: finalText,
+            model: finalModel,
             tools: collectedTools.length ? [...collectedTools] : undefined,
             actions: collectedActions.length ? [...collectedActions] : undefined,
-            latencyMs,
+            latencyMs: latencyMs ?? Date.now() - startedAt,
           },
-        ]);
+        ];
+        if (user?._id) {
+          upsertLocalChat(user._id, { _id: convoId, model: finalModel, messages: finalMsgs });
+        }
+        if (sendToServer) {
+          await fetch("/api/conversations", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              id: convoId,
+              model: finalModel,
+              userContent: content,
+              assistantContent: finalText,
+              tools: collectedTools,
+              actions: collectedActions,
+              latencyMs: latencyMs ?? Date.now() - startedAt,
+              trimToIndex: opts?.trimToIndex,
+            }),
+          }).catch(() => {});
+        }
       };
 
       const persistClientTurn = async (finalModel: string, finalText: string) => {
-        const res = await fetch("/api/conversations", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            id,
-            model: finalModel,
-            userContent: content,
-            assistantContent: finalText,
-            tools: collectedTools,
-            actions: collectedActions,
-            latencyMs: Date.now() - startedAt,
-            trimToIndex: opts?.trimToIndex,
-          }),
-        });
-        if (res.ok) {
-          const saved = (await res.json()) as { id?: string };
-          if (saved.id) setId(saved.id);
-        }
+        await persistLocalAndServer(finalModel, finalText, true);
       };
 
       const runServerChat = async (serverModelId: string) => {
@@ -476,10 +530,11 @@ export default function Home() {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            id,
+            id: convoId,
             model: serverModelId,
             content,
             trimToIndex: opts?.trimToIndex,
+            clientHistory: baseMsgs.slice(-16).map((m) => ({ role: m.role, content: m.content })),
           }),
           signal: abortRef.current!.signal,
         });
@@ -552,6 +607,9 @@ export default function Home() {
           await runServerChat(
             models.includes(model) && model !== "free/auto" ? model : "jarvis/neural-core"
           );
+          if (assistantText || collectedTools.length) {
+            await persistLocalAndServer(usedModel, assistantText || "(Completed)", false);
+          }
         } else if (model.startsWith("puter/")) {
           const targetName = model.slice("puter/".length);
           let authedPuter = isPuterSignedIn();
@@ -594,6 +652,9 @@ export default function Home() {
             await persistClientTurn(model, assistantText || "(Completed)");
           } else {
             await runServerChat("jarvis/neural-core");
+            if (assistantText || collectedTools.length) {
+              await persistLocalAndServer(usedModel, assistantText || "(Completed)", false);
+            }
           }
         } else if (model === "free/pollinations") {
           const pol = await runPollinationsKeyless({
@@ -614,6 +675,9 @@ export default function Home() {
             await persistClientTurn(usedModel, assistantText);
           } else {
             await runServerChat("jarvis/neural-core");
+            if (assistantText || collectedTools.length) {
+              await persistLocalAndServer(usedModel, assistantText || "(Completed)", false);
+            }
           }
         } else {
           // free/auto: Puter All-AI (if active) -> Pollinations Keyless -> JARVIS Knowledge Core
@@ -670,6 +734,9 @@ export default function Home() {
               await persistClientTurn(usedModel, assistantText);
             } else {
               await runServerChat("jarvis/neural-core");
+              if (assistantText || collectedTools.length) {
+                await persistLocalAndServer(usedModel, assistantText || "(Completed)", false);
+              }
             }
           }
         }
@@ -701,6 +768,7 @@ export default function Home() {
       settings?.customInstructions,
       settings?.responseStyle,
       tasks,
+      user?._id,
       user?.name,
       voice,
       voiceSettings.autoSpeak,
@@ -710,26 +778,61 @@ export default function Home() {
 
   const handleCommandOrChat = useCallback(
     async (rawInput: string, fromVoice = false) => {
-      const text = rawInput.trim();
-      if (!text) return;
+      const rawText = rawInput.trim();
+      if (!rawText) return;
+
+      const wakeParsed = stripWakeWord(rawText);
+      const text = wakeParsed.woken && wakeParsed.command ? wakeParsed.command : rawText;
+
+      const pushLocalTurn = (reply: string, tool?: ToolTrace, speakAlways = false) => {
+        const convoId = id ?? clientMakeId();
+        if (!id) setId(convoId);
+        const now = new Date().toISOString();
+        const userEntry: Msg = { role: "user", content: rawText, createdAt: now };
+        const assistantEntry: Msg = {
+          role: "assistant",
+          content: reply,
+          model: "jarvis/voice-router",
+          tools: tool ? [tool] : undefined,
+          createdAt: now,
+        };
+        const updatedMsgs = [...msgs, userEntry, assistantEntry];
+        setMsgs(updatedMsgs);
+        if (user?._id) {
+          upsertLocalChat(user._id, {
+            _id: convoId,
+            model: "jarvis/voice-router",
+            messages: updatedMsgs,
+          });
+        }
+        void fetch("/api/conversations", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            id: convoId,
+            model: "jarvis/voice-router",
+            userContent: rawText,
+            assistantContent: reply,
+            tools: tool ? [tool] : undefined,
+          }),
+        })
+          .then(() => loadAll())
+          .catch(() => {});
+
+        if (speakAlways || fromVoice || voiceSettings.autoSpeak) voice.speak(reply, speakAlways);
+      };
+
+      if (wakeParsed.woken && wakeParsed.bareWakeOnly) {
+        if (!fromVoice) setDraft("");
+        voice.playTone("wake");
+        pushLocalTurn("Yes, I'm listening. How can I help you?", undefined, true);
+        return;
+      }
+
       const cmd = matchVoiceCommand(text);
 
       if (cmd) {
         if (!fromVoice) setDraft("");
-        const pushLocalTurn = (reply: string, tool?: ToolTrace) => {
-          setMsgs((prev) => [
-            ...prev,
-            { role: "user", content: text, createdAt: new Date().toISOString() },
-            {
-              role: "assistant",
-              content: reply,
-              model: "jarvis/voice-router",
-              tools: tool ? [tool] : undefined,
-              createdAt: new Date().toISOString(),
-            },
-          ]);
-          if (fromVoice || voiceSettings.autoSpeak) voice.speak(reply);
-        };
 
         switch (cmd.kind) {
           case "new_chat":
@@ -859,9 +962,12 @@ export default function Home() {
       addTimer,
       allModelOptions,
       hudMode,
+      id,
+      loadAll,
       msgs,
       openConvo,
       saveSettingsPatch,
+      user?._id,
       voice,
       voiceSettings.autoSpeak,
     ]
@@ -975,10 +1081,12 @@ export default function Home() {
                   onSubmit={async (e) => {
                     e.preventDefault();
                     if (editingTitleVal.trim()) {
+                      const nextTitle = editingTitleVal.trim();
+                      if (user?._id) patchLocalChat(user._id, c._id, { title: nextTitle });
                       await fetch("/api/conversations", {
                         method: "PATCH",
                         headers: { "content-type": "application/json" },
-                        body: JSON.stringify({ id: c._id, title: editingTitleVal.trim() }),
+                        body: JSON.stringify({ id: c._id, title: nextTitle }),
                       });
                       await loadAll();
                     }
@@ -1009,6 +1117,7 @@ export default function Home() {
                       className="icon-btn"
                       aria-label="Pin conversation"
                       onClick={async () => {
+                        if (user?._id) patchLocalChat(user._id, c._id, { pinned: !c.pinned });
                         await fetch("/api/conversations", {
                           method: "PATCH",
                           headers: { "content-type": "application/json" },
@@ -1036,6 +1145,7 @@ export default function Home() {
                       aria-label={`Delete ${c.title}`}
                       onClick={async () => {
                         if (busy) return;
+                        if (user?._id) deleteLocalChat(user._id, c._id);
                         await fetch(`/api/conversations?id=${c._id}`, { method: "DELETE" });
                         if (c._id === id) await openConvo(null);
                         await loadAll();

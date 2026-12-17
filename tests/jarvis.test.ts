@@ -35,6 +35,11 @@ test("stripWakeWord detects wake phrases and isolates bare wake", () => {
     bareWakeOnly: false,
     command: "open youtube",
   });
+  assert.deepEqual(stripWakeWord("Hey, Jarvis"), {
+    woken: true,
+    bareWakeOnly: true,
+    command: "",
+  });
   assert.deepEqual(stripWakeWord("what is the weather"), {
     woken: false,
     bareWakeOnly: false,

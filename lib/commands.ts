@@ -47,7 +47,8 @@ export function stripWakeWord(input: string): {
   command: string;
 } {
   const trimmed = input.trim();
-  const re = /^(?:(?:hey|hi|ok|okay|yo|hello)\s+)?(?:jarvis|jervis)\b[\s,.:!?-]*(.*)$/i;
+  const re =
+    /^(?:(?:hey|hi|ok|okay|yo|hello)[\s,]+)?(?:jarvis|jervis|jarves|jarvas|jarviz)\b[\s,.:!?-]*(.*)$/i;
   const match = trimmed.match(re);
   if (!match) {
     return { woken: false, bareWakeOnly: false, command: trimmed };

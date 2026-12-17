@@ -36,9 +36,11 @@ export function cleanTextForSpeech(raw: string): string {
 export function useJarvisVoice({
   settings,
   onTranscript,
+  onWakeOnly,
 }: {
   settings: VoiceSettings;
   onTranscript: (text: string) => void;
+  onWakeOnly?: () => void;
 }) {
   const [voiceMode, setVoiceMode] = useState<VoiceMode>("off");
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -55,6 +57,11 @@ export function useJarvisVoice({
   settingsRef.current = settings;
   const onTranscriptRef = useRef(onTranscript);
   onTranscriptRef.current = onTranscript;
+  const onWakeOnlyRef = useRef(onWakeOnly);
+  onWakeOnlyRef.current = onWakeOnly;
+  const speakRef = useRef<(rawText: string, force?: boolean) => void>(() => {});
+  const wakeDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastWakeAckRef = useRef<number>(0);
 
   const modeRef = useRef<VoiceMode>("off");
   const speakingRef = useRef(false);
@@ -202,6 +209,10 @@ export function useJarvisVoice({
   }, []);
 
   const stopRecognition = useCallback(() => {
+    if (wakeDebounceRef.current) {
+      clearTimeout(wakeDebounceRef.current);
+      wakeDebounceRef.current = null;
+    }
     modeRef.current = "off";
     setVoiceMode("off");
     setInterimTranscript("");
@@ -242,6 +253,17 @@ export function useJarvisVoice({
       rec.interimResults = true;
       rec.lang = "en-US";
 
+      const triggerWakeAck = () => {
+        if (Date.now() - lastWakeAckRef.current < 2200) return;
+        lastWakeAckRef.current = Date.now();
+        playTone("wake");
+        modeRef.current = "listening";
+        setVoiceMode("listening");
+        setInterimTranscript("Yes, I'm listening...");
+        onWakeOnlyRef.current?.();
+        speakRef.current("Yes, I'm listening.", true);
+      };
+
       rec.onresult = (ev) => {
         if (speakingRef.current) return;
         let interim = "";
@@ -252,19 +274,34 @@ export function useJarvisVoice({
           if (item.isFinal) finalSeg += text + " ";
           else interim += text;
         }
-        setInterimTranscript(interim.trim());
+        const cleanInterim = interim.trim();
+        setInterimTranscript(cleanInterim);
+
+        if (wakeDebounceRef.current) {
+          clearTimeout(wakeDebounceRef.current);
+          wakeDebounceRef.current = null;
+        }
 
         const cleanFinal = finalSeg.trim();
-        if (!cleanFinal) return;
+        if (!cleanFinal) {
+          if (cleanInterim && modeRef.current === "wake") {
+            const pInt = stripWakeWord(cleanInterim);
+            if (pInt.woken && pInt.bareWakeOnly) {
+              wakeDebounceRef.current = setTimeout(() => {
+                if (modeRef.current === "wake" && !speakingRef.current) {
+                  triggerWakeAck();
+                }
+              }, 700);
+            }
+          }
+          return;
+        }
 
         if (modeRef.current === "wake") {
           const parsed = stripWakeWord(cleanFinal);
           if (!parsed.woken) return;
           if (parsed.bareWakeOnly) {
-            playTone("wake");
-            modeRef.current = "listening";
-            setVoiceMode("listening");
-            setInterimTranscript("Listening for command...");
+            triggerWakeAck();
             return;
           }
           playTone("confirm");
@@ -275,6 +312,10 @@ export function useJarvisVoice({
 
         if (modeRef.current === "listening") {
           const parsed = stripWakeWord(cleanFinal);
+          if (parsed.woken && parsed.bareWakeOnly) {
+            triggerWakeAck();
+            return;
+          }
           const payload = parsed.woken ? parsed.command : cleanFinal;
           if (!payload) return;
           playTone("confirm");
@@ -359,13 +400,11 @@ export function useJarvisVoice({
         speakAnimRafRef.current = requestAnimationFrame(frame);
       };
 
-      utt.onstart = () => {
-        speakingRef.current = true;
-        setIsSpeaking(true);
-        startWaveAnim();
-      };
-
+      let settled = false;
       const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(safetyTimer);
         speakingRef.current = false;
         setIsSpeaking(false);
         cancelAnimationFrame(speakAnimRafRef.current);
@@ -383,13 +422,25 @@ export function useJarvisVoice({
           }
         }
       };
+
+      const safetyTimer = setTimeout(finish, Math.min(20000, Math.max(3000, text.length * 95)));
+
+      utt.onstart = () => {
+        speakingRef.current = true;
+        setIsSpeaking(true);
+        startWaveAnim();
+      };
+
       utt.onend = finish;
       utt.onerror = finish;
 
+      speakingRef.current = true;
+      setIsSpeaking(true);
       window.speechSynthesis.speak(utt);
     },
     [launchRecognition]
   );
+  speakRef.current = speak;
 
   const toggleMic = useCallback(() => {
     if (speakingRef.current) stopSpeaking();
