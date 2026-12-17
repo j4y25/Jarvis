@@ -198,7 +198,7 @@ export async function runPollinationsKeyless(params: {
   )}`;
 
   try {
-    const res = await fetch(url, { signal: params.signal ?? AbortSignal.timeout(18000) });
+    const res = await fetch(url, { signal: params.signal ?? AbortSignal.timeout(5500) });
     const body = await res.text();
     if (!res.ok) {
       return { ok: false, reason: body.slice(0, 140) };

@@ -56,6 +56,36 @@ async function* parseSseLines(
   }
 }
 
+export function extractTopicAndSentenceLimit(raw: string): {
+  topic: string;
+  maxSentences?: number;
+} {
+  let text = raw.trim().replace(/\?+$/, "");
+  const sentMatch = text.match(/\bin\s+(\d+)\s+(?:crisp|short|brief|simple)?\s*sentences?\b/i);
+  const maxSentences = sentMatch ? Math.max(1, Math.min(8, Number(sentMatch[1]))) : undefined;
+
+  text = text
+    .replace(/\bin\s+\d+\s+(?:crisp|short|brief|simple)?\s*sentences?\b/gi, "")
+    .replace(/\b(?:simply|briefly|concisely|in simple terms|like i'm five|eli5|please)\b/gi, "")
+    .replace(
+      /^(?:can you\s+|could you\s+|please\s+)?(?:explain|describe|summarize|tell me about|tell me|define|search for)\s+/i,
+      ""
+    )
+    .replace(/^(?:what is|what are|who is|who was|how does|how do|why is|why does|what)\s+/i, "")
+    .trim()
+    .replace(/\s+(?:is|are|was|were|works?)$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return { topic: text, maxSentences };
+}
+
+function takeSentences(text: string, count: number): string {
+  const sentences = text.match(/[^.!?]+[.!?]+(?:\s|$)/g);
+  if (!sentences || sentences.length <= count) return text;
+  return sentences.slice(0, count).join("").trim();
+}
+
 // --- Built-in JARVIS Neural Core (zero external keys needed) ---
 async function* runLocalCore(ctx: TurnContext): AsyncGenerator<StreamChunk> {
   const lastUser = [...ctx.messages].reverse().find((m) => m.role === "user")?.content ?? "";
@@ -264,46 +294,29 @@ async function* runLocalCore(ctx: TurnContext): AsyncGenerator<StreamChunk> {
   }
 
   // Question lookup via Wikipedia/DuckDuckGo/StackOverflow
-  const questionTopic = lastUser
-    .replace(/^(?:who is|who was|what is|what are|how does|how do|why is|tell me about|explain|define|search for)\s+/i, "")
-    .replace(/\?+$/, "")
-    .trim();
+  const { topic: questionTopic, maxSentences } = extractTopicAndSentenceLimit(lastUser);
 
   if (questionTopic.length >= 2 && questionTopic.length <= 120) {
     const res = await emitTool("search_knowledge", { query: questionTopic }, `Searching knowledge for "${questionTopic}"...`);
     for (const c of res.chunks) yield c;
     const d = res.trace.data as { title?: string; summary?: string; source?: string; url?: string } | undefined;
     if (d?.summary && !d.summary.startsWith("No instant knowledge card")) {
+      const formatted = maxSentences ? takeSentences(d.summary, maxSentences) : d.summary;
       yield {
         type: "text",
-        delta: `### ${d.title}\n\n${d.summary}${
-          d.url ? `\n\n*Source: [${d.source}](${d.url})*` : ""
-        }`,
+        delta: maxSentences
+          ? `${formatted}`
+          : `### ${d.title}\n\n${formatted}${
+              d.url ? `\n\n*Source: [${d.source}](${d.url})*` : ""
+            }`,
       };
       return;
     }
   }
 
-  // Fallback free Pollinations lookup on server before guiding to Free All-AI models
-  try {
-    const pUrl = `https://text.pollinations.ai/${encodeURIComponent(lastUser)}?system=${encodeURIComponent(
-      `You are JARVIS, a crisp, brilliant AI assistant helping ${ctx.userName}.`
-    )}`;
-    const pRes = await fetch(pUrl, { signal: AbortSignal.timeout(10000) });
-    if (pRes.ok) {
-      const text = (await pRes.text()).trim();
-      if (text && !text.includes("Free limit reached")) {
-        yield { type: "text", delta: text };
-        return;
-      }
-    }
-  } catch {
-    /* ignore transient pollinations cooldown */
-  }
-
   yield {
     type: "text",
-    delta: `I couldn't find an instant knowledge match for **"${lastUser}"** on the offline fast-path right now. Select any **Free All-AI** model (**GPT-4o**, **Claude**, **Gemini**, **DeepSeek**, **Grok**) in the top model dropdown or click **Activate All-AI** for full generative reasoning.`,
+    delta: `Click **Unlock All-AI** in the top bar (or pick **GPT / Claude / Gemini / DeepSeek** from the model selector) to activate unlimited free AI reasoning for open-ended prompts like **"${lastUser.slice(0, 80)}"** — zero API keys needed.`,
   };
 }
 

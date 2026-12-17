@@ -438,9 +438,30 @@ export async function searchKnowledge(query: string): Promise<KnowledgeResult> {
         headers: { "user-agent": "JARVIS-AI/2.0 (local assistant)" },
         signal: AbortSignal.timeout(4500),
       });
-      if (!s.ok) return null;
-      const arr = (await s.json()) as [string, string[], string[], string[]];
-      const topTitle = arr[1]?.[0];
+      let topTitle = "";
+      let relatedTitles: string[] = [];
+      if (s.ok) {
+        const arr = (await s.json()) as [string, string[], string[], string[]];
+        topTitle = arr[1]?.[0] ?? "";
+        relatedTitles = (arr[1] ?? []).slice(1);
+      }
+      if (!topTitle) {
+        const fullUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+          q
+        )}&srlimit=3&format=json`;
+        const fsRes = await fetch(fullUrl, {
+          headers: { "user-agent": "JARVIS-AI/2.0 (local assistant)" },
+          signal: AbortSignal.timeout(4500),
+        });
+        if (fsRes.ok) {
+          const fsJson = (await fsRes.json()) as {
+            query?: { search?: { title: string }[] };
+          };
+          const hits = fsJson.query?.search ?? [];
+          topTitle = hits[0]?.title ?? "";
+          relatedTitles = hits.slice(1).map((h) => h.title);
+        }
+      }
       if (!topTitle) return null;
       const sumUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(
         topTitle.replace(/\s+/g, "_")
@@ -461,7 +482,7 @@ export async function searchKnowledge(query: string): Promise<KnowledgeResult> {
         summary: j.extract,
         source: "Wikipedia",
         url: j.content_urls?.desktop?.page,
-        related: (arr[1] ?? []).slice(1),
+        related: relatedTitles,
       };
     })(),
     (async () => {

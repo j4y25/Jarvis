@@ -6,6 +6,7 @@ import os from "node:os";
 
 import { stripWakeWord, matchVoiceCommand } from "../lib/commands";
 import { evaluateMath, parseTimerDuration, safeCalculate } from "../lib/tools";
+import { extractTopicAndSentenceLimit } from "../lib/ai";
 import { createVaultDbForTest } from "../lib/db";
 import {
   decryptSecret,
@@ -100,6 +101,17 @@ test("safe math parser & unit conversions", async () => {
   const temp = await safeCalculate("100 C to F");
   assert.equal(temp.ok, true);
   assert.equal(temp.result, "212°F");
+});
+
+test("extractTopicAndSentenceLimit cleans conversational prompts", () => {
+  assert.deepEqual(
+    extractTopicAndSentenceLimit("Explain what quantum entanglement is in 2 crisp sentences"),
+    { topic: "quantum entanglement", maxSentences: 2 }
+  );
+  assert.deepEqual(extractTopicAndSentenceLimit("Who was Alan Turing?"), {
+    topic: "Alan Turing",
+    maxSentences: undefined,
+  });
 });
 
 test("parseTimerDuration extracts compound durations and labels", () => {
