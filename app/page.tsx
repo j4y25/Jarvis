@@ -7,7 +7,6 @@ import {
   Copy,
   Download,
   Edit3,
-  KeyRound,
   LayoutGrid,
   LogOut,
   Mic,
@@ -19,6 +18,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Sparkles,
   Square,
   Timer as TimerIcon,
   Trash2,
@@ -34,6 +34,16 @@ import { SettingsModal } from "@/components/SettingsModal";
 import { ToolResultCard } from "@/components/ToolResultCard";
 import { useJarvisVoice } from "@/hooks/useJarvisVoice";
 import { formatDuration, matchVoiceCommand, parseTimerDuration } from "@/lib/commands";
+import {
+  DEFAULT_FREE_MODELS,
+  ensurePuterSession,
+  fetchCuratedPuterModels,
+  isPuterSignedIn,
+  loadPuter,
+  runPollinationsKeyless,
+  runPuterAiTurn,
+  type FreeModelOption,
+} from "@/lib/free-ai";
 import type {
   ClientAction,
   ConversationSummary,
@@ -75,6 +85,8 @@ export default function Home() {
   const [items, setItems] = useState<ConversationSummary[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [models, setModels] = useState<string[]>([]);
+  const [puterModels, setPuterModels] = useState<FreeModelOption[]>([]);
+  const [puterSignedIn, setPuterSignedIn] = useState(false);
   const [model, setModel] = useState("");
   const [settings, setSettings] = useState<UserSettingsPublic | null>(null);
   const [usage, setUsage] = useState({ used: 0, limit: 200 });
@@ -148,11 +160,9 @@ export default function Home() {
     setDbInfo(d.db ?? { engine: "local-vault", detail: "" });
     setHudMode((prev) => d.settings?.voice?.hudMode ?? prev);
     setModel((cur) => {
-      if (cur && d.models.includes(cur)) return cur;
-      if (d.settings?.preferredModel && d.models.includes(d.settings.preferredModel)) {
-        return d.settings.preferredModel;
-      }
-      return d.models[0] ?? "jarvis/neural-core";
+      if (cur) return cur;
+      if (d.settings?.preferredModel) return d.settings.preferredModel;
+      return "free/auto";
     });
     await refreshWorkspace();
   }, [refreshWorkspace]);
@@ -160,6 +170,47 @@ export default function Home() {
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  // Preload Puter Free All-AI catalog in background (0 API keys required)
+  useEffect(() => {
+    if (!authed) return;
+    let active = true;
+    void (async () => {
+      await loadPuter();
+      if (!active) return;
+      setPuterSignedIn(isPuterSignedIn());
+      const live = await fetchCuratedPuterModels();
+      if (active && live.length > 0) setPuterModels(live);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [authed]);
+
+  const allModelOptions = useMemo<FreeModelOption[]>(() => {
+    const base = puterModels.length
+      ? [
+          DEFAULT_FREE_MODELS[0],
+          ...puterModels,
+          ...DEFAULT_FREE_MODELS.filter((m) => !m.id.startsWith("puter/") && m.id !== "free/auto"),
+        ]
+      : DEFAULT_FREE_MODELS;
+    const seen = new Set(base.map((m) => m.id));
+    const extras: FreeModelOption[] = models
+      .filter((id) => id !== "jarvis/neural-core" && !seen.has(id))
+      .map((id) => ({ id, label: id, provider: "Server" }));
+    return [...base, ...extras];
+  }, [models, puterModels]);
+
+  const handleConnectPuter = useCallback(async () => {
+    const ok = await ensurePuterSession(true);
+    setPuterSignedIn(ok);
+    if (ok) {
+      const live = await fetchCuratedPuterModels();
+      if (live.length > 0) setPuterModels(live);
+    }
+    return ok;
+  }, []);
 
   useEffect(() => {
     const el = logRef.current;
@@ -281,7 +332,7 @@ export default function Home() {
       setSettings(data.settings);
       setModels(data.models);
       if (data.settings.voice.hudMode) setHudMode(data.settings.voice.hudMode);
-      if (patch.preferredModel && data.models.includes(patch.preferredModel)) {
+      if (patch.preferredModel) {
         setModel(patch.preferredModel);
       }
       if (patch.voice && "wakeWordEnabled" in patch.voice) {
@@ -383,18 +434,54 @@ export default function Home() {
       const collectedActions: ClientAction[] = [];
       let usedModel = model;
       let latencyMs: number | undefined;
+      const startedAt = Date.now();
 
-      try {
+      const syncAssistant = () => {
+        setMsgs([
+          ...withUser,
+          {
+            role: "assistant",
+            content: assistantText,
+            model: usedModel,
+            tools: collectedTools.length ? [...collectedTools] : undefined,
+            actions: collectedActions.length ? [...collectedActions] : undefined,
+            latencyMs,
+          },
+        ]);
+      };
+
+      const persistClientTurn = async (finalModel: string, finalText: string) => {
+        const res = await fetch("/api/conversations", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            id,
+            model: finalModel,
+            userContent: content,
+            assistantContent: finalText,
+            tools: collectedTools,
+            actions: collectedActions,
+            latencyMs: Date.now() - startedAt,
+            trimToIndex: opts?.trimToIndex,
+          }),
+        });
+        if (res.ok) {
+          const saved = (await res.json()) as { id?: string };
+          if (saved.id) setId(saved.id);
+        }
+      };
+
+      const runServerChat = async (serverModelId: string) => {
         const res = await fetch("/api/chat", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             id,
-            model,
+            model: serverModelId,
             content,
             trimToIndex: opts?.trimToIndex,
           }),
-          signal: abortRef.current.signal,
+          signal: abortRef.current!.signal,
         });
 
         if (!res.ok) {
@@ -410,20 +497,6 @@ export default function Home() {
         const reader = res.body!.getReader();
         const decoder = new TextDecoder();
         let lineBuf = "";
-
-        const syncAssistant = () => {
-          setMsgs([
-            ...withUser,
-            {
-              role: "assistant",
-              content: assistantText,
-              model: usedModel,
-              tools: collectedTools.length ? [...collectedTools] : undefined,
-              actions: collectedActions.length ? [...collectedActions] : undefined,
-              latencyMs,
-            },
-          ]);
-        };
 
         for (;;) {
           const { done, value } = await reader.read();
@@ -457,6 +530,149 @@ export default function Home() {
             }
           }
         }
+      };
+
+      try {
+        const matchedToolCmd = matchVoiceCommand(content);
+        const isFastServerTool =
+          matchedToolCmd &&
+          [
+            "weather",
+            "calculate",
+            "add_note",
+            "add_task",
+            "complete_task",
+            "remember",
+            "search_wiki",
+            "system_status",
+            "time",
+          ].includes(matchedToolCmd.kind);
+
+        if (isFastServerTool || model === "jarvis/neural-core" || models.includes(model)) {
+          await runServerChat(
+            models.includes(model) && model !== "free/auto" ? model : "jarvis/neural-core"
+          );
+        } else if (model.startsWith("puter/")) {
+          const targetName = model.slice("puter/".length);
+          let authedPuter = isPuterSignedIn();
+          if (!authedPuter && !opts?.fromVoice) {
+            setStatusBanner("Connecting Free All-AI Cloud...");
+            authedPuter = await handleConnectPuter();
+          }
+          if (authedPuter) {
+            setStatusBanner("");
+            usedModel = model;
+            await runPuterAiTurn({
+              modelName: targetName,
+              userName: user?.name || "Commander",
+              messages: withUser.slice(-20),
+              responseStyle: settings?.responseStyle ?? "balanced",
+              customInstructions: settings?.customInstructions ?? "",
+              memories,
+              tasks,
+              notes,
+              signal: abortRef.current.signal,
+              callbacks: {
+                onStatus: (t) => setStatusBanner(t),
+                onTool: (t) => {
+                  collectedTools.push(t);
+                  syncAssistant();
+                },
+                onAction: (a) => {
+                  collectedActions.push(a);
+                  handleActionRef.current(a);
+                },
+                onDelta: (d) => {
+                  setStatusBanner("");
+                  assistantText += d;
+                  syncAssistant();
+                },
+              },
+            });
+            latencyMs = Date.now() - startedAt;
+            syncAssistant();
+            await persistClientTurn(model, assistantText || "(Completed)");
+          } else {
+            await runServerChat("jarvis/neural-core");
+          }
+        } else if (model === "free/pollinations") {
+          const pol = await runPollinationsKeyless({
+            userName: user?.name || "Commander",
+            messages: withUser.slice(-6),
+            responseStyle: settings?.responseStyle ?? "balanced",
+            customInstructions: settings?.customInstructions ?? "",
+            memories,
+            tasks,
+            notes,
+            signal: abortRef.current.signal,
+          });
+          if (pol.ok) {
+            usedModel = "free/pollinations";
+            assistantText = pol.text;
+            latencyMs = Date.now() - startedAt;
+            syncAssistant();
+            await persistClientTurn(usedModel, assistantText);
+          } else {
+            await runServerChat("jarvis/neural-core");
+          }
+        } else {
+          // free/auto: Puter All-AI (if active) -> Pollinations Keyless -> JARVIS Knowledge Core
+          if (isPuterSignedIn()) {
+            const flagship =
+              allModelOptions.find((m) => m.id.startsWith("puter/"))?.id ?? "puter/gpt-4o-mini";
+            usedModel = flagship;
+            await runPuterAiTurn({
+              modelName: flagship.slice("puter/".length),
+              userName: user?.name || "Commander",
+              messages: withUser.slice(-20),
+              responseStyle: settings?.responseStyle ?? "balanced",
+              customInstructions: settings?.customInstructions ?? "",
+              memories,
+              tasks,
+              notes,
+              signal: abortRef.current.signal,
+              callbacks: {
+                onStatus: (t) => setStatusBanner(t),
+                onTool: (t) => {
+                  collectedTools.push(t);
+                  syncAssistant();
+                },
+                onAction: (a) => {
+                  collectedActions.push(a);
+                  handleActionRef.current(a);
+                },
+                onDelta: (d) => {
+                  setStatusBanner("");
+                  assistantText += d;
+                  syncAssistant();
+                },
+              },
+            });
+            latencyMs = Date.now() - startedAt;
+            syncAssistant();
+            await persistClientTurn(usedModel, assistantText || "(Completed)");
+          } else {
+            const pol = await runPollinationsKeyless({
+              userName: user?.name || "Commander",
+              messages: withUser.slice(-6),
+              responseStyle: settings?.responseStyle ?? "balanced",
+              customInstructions: settings?.customInstructions ?? "",
+              memories,
+              tasks,
+              notes,
+              signal: abortRef.current.signal,
+            });
+            if (pol.ok) {
+              usedModel = "free/pollinations";
+              assistantText = pol.text;
+              latencyMs = Date.now() - startedAt;
+              syncAssistant();
+              await persistClientTurn(usedModel, assistantText);
+            } else {
+              await runServerChat("jarvis/neural-core");
+            }
+          }
+        }
 
         if (assistantText && (opts?.fromVoice || voiceSettings.autoSpeak)) {
           voice.speak(assistantText);
@@ -471,7 +687,24 @@ export default function Home() {
         void loadAll();
       }
     },
-    [busy, id, loadAll, model, msgs, voice, voiceSettings.autoSpeak]
+    [
+      allModelOptions,
+      busy,
+      handleConnectPuter,
+      id,
+      loadAll,
+      memories,
+      model,
+      models,
+      msgs,
+      notes,
+      settings?.customInstructions,
+      settings?.responseStyle,
+      tasks,
+      user?.name,
+      voice,
+      voiceSettings.autoSpeak,
+    ]
   );
   sendPromptRef.current = sendPrompt;
 
@@ -575,12 +808,14 @@ export default function Home() {
           }
           case "switch_model": {
             const q = cmd.query.toLowerCase();
-            const found = models.find((m) => m.toLowerCase().includes(q));
+            const found = allModelOptions.find(
+              (m) => m.id.toLowerCase().includes(q) || m.label.toLowerCase().includes(q)
+            );
             if (found) {
-              setModel(found);
-              pushLocalTurn(`Switched active model to **${found}**.`);
+              setModel(found.id);
+              pushLocalTurn(`Switched active model to **${found.label}**.`);
             } else {
-              pushLocalTurn(`No configured model matched **"${cmd.query}"**.`);
+              pushLocalTurn(`No free model matched **"${cmd.query}"**.`);
             }
             return;
           }
@@ -620,7 +855,16 @@ export default function Home() {
 
       await sendPromptRef.current(text, { fromVoice });
     },
-    [addTimer, hudMode, models, msgs, openConvo, saveSettingsPatch, voice, voiceSettings.autoSpeak]
+    [
+      addTimer,
+      allModelOptions,
+      hudMode,
+      msgs,
+      openConvo,
+      saveSettingsPatch,
+      voice,
+      voiceSettings.autoSpeak,
+    ]
   );
   const handleCommandOrChatRef = useRef(handleCommandOrChat);
   handleCommandOrChatRef.current = handleCommandOrChat;
@@ -884,21 +1128,21 @@ export default function Home() {
               value={model}
               onChange={(e) => setModel(e.target.value)}
             >
-              {models.map((m) => (
-                <option key={m} value={m}>
-                  {m}
+              {allModelOptions.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
                 </option>
               ))}
             </select>
 
-            {model === "jarvis/neural-core" && (
+            {!puterSignedIn && (
               <button
                 type="button"
                 className="subtle-key-pill"
-                onClick={() => setSettingsOpen(true)}
-                title="Add Gemini, OpenAI, Groq, Anthropic, or Ollama key"
+                onClick={() => void handleConnectPuter()}
+                title="Activate Free GPT, Claude, Gemini, DeepSeek & Grok models (0 API keys)"
               >
-                <KeyRound size={12} /> <span className="hide-sm">Add AI Key</span>
+                <Sparkles size={12} /> <span className="hide-sm">Unlock All-AI</span>
               </button>
             )}
           </div>
@@ -1262,7 +1506,9 @@ export default function Home() {
           open={settingsOpen}
           onClose={() => setSettingsOpen(false)}
           settings={settings}
-          models={models}
+          freeModels={allModelOptions}
+          puterSignedIn={puterSignedIn}
+          onConnectPuter={handleConnectPuter}
           user={user}
           voices={voice.voices}
           onSave={saveSettingsPatch}

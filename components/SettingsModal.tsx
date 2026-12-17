@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
-import { Bot, CheckCircle2, KeyRound, Sliders, Volume2, X } from "lucide-react";
+import { Bot, CheckCircle2, Sliders, Sparkles, Volume2, X } from "lucide-react";
+import type { FreeModelOption } from "@/lib/free-ai";
 import type {
   HudMode,
   ResponseStyle,
@@ -13,7 +14,9 @@ export function SettingsModal({
   open,
   onClose,
   settings,
-  models,
+  freeModels,
+  puterSignedIn,
+  onConnectPuter,
   user,
   voices,
   onSave,
@@ -22,7 +25,9 @@ export function SettingsModal({
   open: boolean;
   onClose: () => void;
   settings: UserSettingsPublic;
-  models: string[];
+  freeModels: FreeModelOption[];
+  puterSignedIn: boolean;
+  onConnectPuter: () => Promise<boolean>;
   user: UserProfile;
   voices: SpeechSynthesisVoice[];
   onSave: (patch: {
@@ -30,55 +35,38 @@ export function SettingsModal({
     responseStyle?: ResponseStyle;
     customInstructions?: string;
     voice?: Partial<VoiceSettings>;
-    providers?: Record<string, unknown>;
     name?: string;
   }) => Promise<void>;
   onTestVoice: () => void;
 }) {
-  const [tab, setTab] = useState<"providers" | "voice" | "persona">("providers");
+  const [tab, setTab] = useState<"engines" | "voice" | "persona">("engines");
   const [saving, setSaving] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const [notice, setNotice] = useState("");
-  const [testResult, setTestResult] = useState<Record<string, { ok: boolean; message: string }>>({});
 
-  // Provider inputs (only non-empty new keys are submitted)
-  const [geminiKey, setGeminiKey] = useState("");
-  const [geminiModels, setGeminiModels] = useState("");
-  const [groqKey, setGroqKey] = useState("");
-  const [openaiKey, setOpenaiKey] = useState("");
-  const [openaiBaseUrl, setOpenaiBaseUrl] = useState(
-    settings.providers.find((p) => p.id === "openai")?.baseUrl || "https://api.openai.com/v1"
-  );
-  const [openaiModels, setOpenaiModels] = useState("");
-  const [anthropicKey, setAnthropicKey] = useState("");
-  const [openrouterKey, setOpenrouterKey] = useState("");
-  const [ollamaUrl, setOllamaUrl] = useState(
-    settings.providers.find((p) => p.id === "ollama")?.baseUrl || "http://127.0.0.1:11434"
-  );
-  const [clearKeys, setClearKeys] = useState<string[]>([]);
-
-  // Voice & Persona local edits
   const [voice, setVoice] = useState<VoiceSettings>(settings.voice);
-  const [preferredModel, setPreferredModel] = useState(settings.preferredModel);
+  const [preferredModel, setPreferredModel] = useState(settings.preferredModel || "free/auto");
   const [responseStyle, setResponseStyle] = useState<ResponseStyle>(settings.responseStyle);
   const [customInstructions, setCustomInstructions] = useState(settings.customInstructions);
   const [displayName, setDisplayName] = useState(user.name);
 
   if (!open) return null;
 
-  const providerMap = new Map(settings.providers.map((p) => [p.id, p]));
+  const ollama = settings.providers.find((p) => p.id === "ollama");
 
-  async function testProvider(provider: string, apiKey?: string, baseUrl?: string) {
-    setTestResult((prev) => ({ ...prev, [provider]: { ok: true, message: "Testing..." } }));
-    const res = await fetch("/api/settings", {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ provider, apiKey, baseUrl }),
-    });
-    const data = (await res.json().catch(() => ({ ok: false, message: "Request failed" }))) as {
-      ok: boolean;
-      message: string;
-    };
-    setTestResult((prev) => ({ ...prev, [provider]: data }));
+  async function handleConnectAllAi() {
+    setConnecting(true);
+    setNotice("");
+    try {
+      const ok = await onConnectPuter();
+      setNotice(
+        ok
+          ? "Free All-AI Cloud activated (GPT, Claude, Gemini, DeepSeek, Grok ready)!"
+          : "All-AI connection was cancelled or blocked by popup settings."
+      );
+    } finally {
+      setConnecting(false);
+    }
   }
 
   async function handleSave() {
@@ -91,25 +79,7 @@ export function SettingsModal({
         customInstructions,
         voice,
         name: displayName.trim() !== user.name ? displayName.trim() : undefined,
-        providers: {
-          ...(geminiKey ? { geminiKey } : {}),
-          ...(geminiModels ? { geminiModels } : {}),
-          ...(groqKey ? { groqKey } : {}),
-          ...(openaiKey ? { openaiKey } : {}),
-          ...(openaiBaseUrl ? { openaiBaseUrl } : {}),
-          ...(openaiModels ? { openaiModels } : {}),
-          ...(anthropicKey ? { anthropicKey } : {}),
-          ...(openrouterKey ? { openrouterKey } : {}),
-          ollamaBaseUrl: ollamaUrl,
-          clearKeys,
-        },
       });
-      setGeminiKey("");
-      setGroqKey("");
-      setOpenaiKey("");
-      setAnthropicKey("");
-      setOpenrouterKey("");
-      setClearKeys([]);
       setNotice("Configuration saved and live!");
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "Failed to save settings");
@@ -118,23 +88,13 @@ export function SettingsModal({
     }
   }
 
-  const renderStatusBadge = (id: "gemini" | "groq" | "openai" | "anthropic" | "openrouter" | "ollama") => {
-    const p = providerMap.get(id);
-    if (!p?.configured) return <span className="badge dim">Not configured</span>;
-    return (
-      <span className="badge ok">
-        <CheckCircle2 size={12} /> {p.source === "user" ? `Saved (${p.maskedKey || "active"})` : "Env active"}
-      </span>
-    );
-  };
-
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="JARVIS Settings">
       <div className="modal-card">
         <div className="modal-head">
           <div>
             <h2>JARVIS Configuration</h2>
-            <p className="hint-text">Connect AI providers, calibrate voice commands, and tune your 3D HUD.</p>
+            <p className="hint-text">Zero-key Free All-AI engines, voice calibration, and 3D HUD.</p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close settings">
             <X size={18} />
@@ -142,8 +102,8 @@ export function SettingsModal({
         </div>
 
         <div className="modal-tabs">
-          <button type="button" className={tab === "providers" ? "on" : ""} onClick={() => setTab("providers")}>
-            <KeyRound size={15} /> AI Providers
+          <button type="button" className={tab === "engines" ? "on" : ""} onClick={() => setTab("engines")}>
+            <Sparkles size={15} /> Free AI Engines
           </button>
           <button type="button" className={tab === "voice" ? "on" : ""} onClick={() => setTab("voice")}>
             <Volume2 size={15} /> Voice & 3D HUD
@@ -154,173 +114,68 @@ export function SettingsModal({
         </div>
 
         <div className="modal-body">
-          {tab === "providers" && (
+          {tab === "engines" && (
             <div className="provider-grid">
               <div className="provider-card">
                 <div className="p-head">
-                  <strong>Google Gemini (Recommended)</strong>
-                  {renderStatusBadge("gemini")}
+                  <strong>All-AI Free Cloud (GPT · Claude · Gemini · DeepSeek · Grok)</strong>
+                  <span className={`badge ${puterSignedIn ? "ok" : "dim"}`}>
+                    <CheckCircle2 size={12} /> {puterSignedIn ? "Connected (0 Keys)" : "1-Click Ready"}
+                  </span>
                 </div>
-                <div className="p-row">
-                  <input
-                    type="password"
-                    placeholder="Paste Gemini API key (AIza...)"
-                    value={geminiKey}
-                    onChange={(e) => setGeminiKey(e.target.value)}
-                  />
-                  <button type="button" onClick={() => testProvider("gemini", geminiKey)}>
-                    Test
-                  </button>
-                  {providerMap.get("gemini")?.source === "user" && (
-                    <button type="button" onClick={() => setClearKeys((c) => [...c, "geminiKey"])}>
-                      Clear
+                <p className="hint-text">
+                  Access top frontier AI models directly with zero API keys to import or pay for.
+                </p>
+                {!puterSignedIn && (
+                  <div>
+                    <button
+                      type="button"
+                      className="primary small-btn"
+                      onClick={handleConnectAllAi}
+                      disabled={connecting}
+                    >
+                      {connecting ? "Connecting..." : "Activate Free All-AI Cloud"}
                     </button>
-                  )}
-                </div>
-                <input
-                  placeholder="Models (default: gemini-2.5-flash,gemini-2.5-pro)"
-                  value={geminiModels}
-                  onChange={(e) => setGeminiModels(e.target.value)}
-                />
-                {testResult.gemini && (
-                  <p className={`test-msg ${testResult.gemini.ok ? "ok" : "err"}`}>{testResult.gemini.message}</p>
+                  </div>
                 )}
               </div>
 
               <div className="provider-card">
                 <div className="p-head">
-                  <strong>Groq Cloud (Ultra-Fast Voice + Whisper)</strong>
-                  {renderStatusBadge("groq")}
+                  <strong>Pollinations Free Keyless Engine</strong>
+                  <span className="badge ok">
+                    <CheckCircle2 size={12} /> Always Active
+                  </span>
                 </div>
-                <div className="p-row">
-                  <input
-                    type="password"
-                    placeholder="Paste Groq API key (gsk_...)"
-                    value={groqKey}
-                    onChange={(e) => setGroqKey(e.target.value)}
-                  />
-                  <button type="button" onClick={() => testProvider("groq", groqKey)}>
-                    Test
-                  </button>
-                  {providerMap.get("groq")?.source === "user" && (
-                    <button type="button" onClick={() => setClearKeys((c) => [...c, "groqKey"])}>
-                      Clear
-                    </button>
-                  )}
-                </div>
-                {testResult.groq && (
-                  <p className={`test-msg ${testResult.groq.ok ? "ok" : "err"}`}>{testResult.groq.message}</p>
-                )}
+                <p className="hint-text">
+                  Zero-login free AI text generation built directly into JARVIS Auto routing.
+                </p>
               </div>
 
               <div className="provider-card">
                 <div className="p-head">
-                  <strong>OpenAI / OpenAI-Compatible</strong>
-                  {renderStatusBadge("openai")}
+                  <strong>JARVIS Neural Core & Live Tools</strong>
+                  <span className="badge ok">
+                    <CheckCircle2 size={12} /> Always Active
+                  </span>
                 </div>
-                <div className="p-row">
-                  <input
-                    type="password"
-                    placeholder="Paste OpenAI API key (sk-...)"
-                    value={openaiKey}
-                    onChange={(e) => setOpenaiKey(e.target.value)}
-                  />
-                  <button type="button" onClick={() => testProvider("openai", openaiKey, openaiBaseUrl)}>
-                    Test
-                  </button>
-                  {providerMap.get("openai")?.source === "user" && (
-                    <button type="button" onClick={() => setClearKeys((c) => [...c, "openaiKey"])}>
-                      Clear
-                    </button>
-                  )}
-                </div>
-                <div className="p-row">
-                  <input
-                    placeholder="Base URL (https://api.openai.com/v1)"
-                    value={openaiBaseUrl}
-                    onChange={(e) => setOpenaiBaseUrl(e.target.value)}
-                  />
-                  <input
-                    placeholder="Models (gpt-4o,gpt-4o-mini)"
-                    value={openaiModels}
-                    onChange={(e) => setOpenaiModels(e.target.value)}
-                  />
-                </div>
-                {testResult.openai && (
-                  <p className={`test-msg ${testResult.openai.ok ? "ok" : "err"}`}>{testResult.openai.message}</p>
-                )}
+                <p className="hint-text">
+                  Instant voice commands, live Open-Meteo weather, Wikipedia, DuckDuckGo, StackOverflow,
+                  math/currency conversions, timers, notes, tasks, and persistent memory.
+                </p>
               </div>
 
-              <div className="provider-card">
-                <div className="p-head">
-                  <strong>Anthropic Claude</strong>
-                  {renderStatusBadge("anthropic")}
+              {ollama?.configured && (
+                <div className="provider-card">
+                  <div className="p-head">
+                    <strong>Local Ollama Models</strong>
+                    <span className="badge ok">
+                      <CheckCircle2 size={12} /> {ollama.models.length} detected
+                    </span>
+                  </div>
+                  <p className="hint-text">{ollama.models.join(", ")}</p>
                 </div>
-                <div className="p-row">
-                  <input
-                    type="password"
-                    placeholder="Paste Anthropic key (sk-ant-...)"
-                    value={anthropicKey}
-                    onChange={(e) => setAnthropicKey(e.target.value)}
-                  />
-                  <button type="button" onClick={() => testProvider("anthropic", anthropicKey)}>
-                    Test
-                  </button>
-                  {providerMap.get("anthropic")?.source === "user" && (
-                    <button type="button" onClick={() => setClearKeys((c) => [...c, "anthropicKey"])}>
-                      Clear
-                    </button>
-                  )}
-                </div>
-                {testResult.anthropic && (
-                  <p className={`test-msg ${testResult.anthropic.ok ? "ok" : "err"}`}>
-                    {testResult.anthropic.message}
-                  </p>
-                )}
-              </div>
-
-              <div className="provider-card">
-                <div className="p-head">
-                  <strong>OpenRouter</strong>
-                  {renderStatusBadge("openrouter")}
-                </div>
-                <div className="p-row">
-                  <input
-                    type="password"
-                    placeholder="Paste OpenRouter key (sk-or-...)"
-                    value={openrouterKey}
-                    onChange={(e) => setOpenrouterKey(e.target.value)}
-                  />
-                  <button type="button" onClick={() => testProvider("openrouter", openrouterKey)}>
-                    Test
-                  </button>
-                </div>
-                {testResult.openrouter && (
-                  <p className={`test-msg ${testResult.openrouter.ok ? "ok" : "err"}`}>
-                    {testResult.openrouter.message}
-                  </p>
-                )}
-              </div>
-
-              <div className="provider-card">
-                <div className="p-head">
-                  <strong>Ollama (Local Models)</strong>
-                  {renderStatusBadge("ollama")}
-                </div>
-                <div className="p-row">
-                  <input
-                    placeholder="http://127.0.0.1:11434"
-                    value={ollamaUrl}
-                    onChange={(e) => setOllamaUrl(e.target.value)}
-                  />
-                  <button type="button" onClick={() => testProvider("ollama", undefined, ollamaUrl)}>
-                    Test
-                  </button>
-                </div>
-                {testResult.ollama && (
-                  <p className={`test-msg ${testResult.ollama.ok ? "ok" : "err"}`}>{testResult.ollama.message}</p>
-                )}
-              </div>
+              )}
             </div>
           )}
 
@@ -380,9 +235,9 @@ export function SettingsModal({
                   value={voice.hudMode}
                   onChange={(e) => setVoice((v) => ({ ...v, hudMode: e.target.value as HudMode }))}
                 >
-                  <option value="split">Split HUD (3D Stage + Chat)</option>
-                  <option value="immersive">Immersive 3D Voice Stage</option>
-                  <option value="compact">Compact Header Core</option>
+                  <option value="split">Smart Focus (Hero 3D + Editorial Chat)</option>
+                  <option value="immersive">3D Stage (Full-Screen Voice Mode)</option>
+                  <option value="compact">Compact Chat Mode</option>
                 </select>
               </div>
 
@@ -441,11 +296,11 @@ export function SettingsModal({
               </div>
 
               <div className="field-block">
-                <label>Default AI Model</label>
+                <label>Default Free AI Model</label>
                 <select value={preferredModel} onChange={(e) => setPreferredModel(e.target.value)}>
-                  {models.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
+                  {freeModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
                     </option>
                   ))}
                 </select>

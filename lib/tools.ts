@@ -429,7 +429,7 @@ export async function searchKnowledge(query: string): Promise<KnowledgeResult> {
   const q = query.trim();
   if (!q) throw new Error("Empty search query");
 
-  const [wikiRes, ddgRes] = await Promise.allSettled([
+  const [wikiRes, ddgRes, seRes] = await Promise.allSettled([
     (async () => {
       const searchUrl = `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(
         q
@@ -495,12 +495,34 @@ export async function searchKnowledge(query: string): Promise<KnowledgeResult> {
           .slice(0, 3),
       };
     })(),
+    (async () => {
+      const url = `https://api.stackexchange.com/2.3/search/excerpts?order=desc&sort=relevance&q=${encodeURIComponent(
+        q
+      )}&site=stackoverflow&pagesize=3`;
+      const r = await fetch(url, { signal: AbortSignal.timeout(4500) });
+      if (!r.ok) return null;
+      const j = (await r.json()) as {
+        items?: { title?: string; excerpt?: string; question_id?: number }[];
+      };
+      const top = j.items?.[0];
+      if (!top?.title) return null;
+      const cleanExcerpt = (top.excerpt ?? "").replace(/<[^>]+>/g, "").trim();
+      return {
+        title: top.title,
+        summary: cleanExcerpt || top.title,
+        source: "StackOverflow",
+        url: top.question_id ? `https://stackoverflow.com/questions/${top.question_id}` : undefined,
+        related: (j.items ?? []).slice(1).map((i) => i.title ?? "").filter(Boolean),
+      };
+    })(),
   ]);
 
   const ddg = ddgRes.status === "fulfilled" ? ddgRes.value : null;
   const wiki = wikiRes.status === "fulfilled" ? wikiRes.value : null;
+  const se = seRes.status === "fulfilled" ? seRes.value : null;
   if (wiki && wiki.summary) return wiki;
   if (ddg && ddg.summary) return ddg;
+  if (se && se.summary) return se;
 
   return {
     title: q,

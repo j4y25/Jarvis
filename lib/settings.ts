@@ -227,10 +227,14 @@ export async function listAvailableModels(userId: string): Promise<{
 
 export async function getUserSettingsPublic(userId: string): Promise<UserSettingsPublic> {
   const { models, providers, config } = await listAvailableModels(userId);
+  const isClientFree =
+    config.preferredModel === "free/auto" ||
+    config.preferredModel === "free/pollinations" ||
+    config.preferredModel.startsWith("puter/");
   const preferred =
-    config.preferredModel && models.includes(config.preferredModel)
+    config.preferredModel && (isClientFree || models.includes(config.preferredModel))
       ? config.preferredModel
-      : models[0] ?? "jarvis/neural-core";
+      : models.find((m) => m !== "jarvis/neural-core") ?? "free/auto";
 
   return {
     preferredModel: preferred,

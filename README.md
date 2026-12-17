@@ -1,32 +1,20 @@
-# JARVIS Mark II — Full-Stack 3D Voice AI
+# JARVIS Mark II — Full-Stack 3D Free All-AI Voice Platform
 
-An upgraded full-stack AI command center built with **Next.js 15, React 19, Three.js, Web Speech / Web Audio APIs, and MongoDB (with automatic Local JSON Vault fallback)**.
+An upgraded minimal, full-stack 3D voice-activated AI workspace built with **Next.js 15, React 19, Three.js, Web Speech / Web Audio APIs, Puter All-AI Cloud, Pollinations, and MongoDB (with Upstash / Local JSON Vault fallback)**.
 
-## What's Included
+## Highlights
 
-- **Interactive 3D Holographic Core (`components/JarvisCore3D.tsx`)**: Real-time Three.js WebGL particle neural sphere, geodesic wireframe core, and gyroscopic orbital rings reacting to live microphone & speech amplitude across `standby`, `wake`, `listening`, `thinking`, and `speaking` states, plus Split 3D, Immersive 3D Stage, and Compact HUD modes.
-- **Hands-Free Voice Command Engine (`hooks/useJarvisVoice.ts`, `lib/commands.ts`)**:
-  - Wake word detection (`"Hey Jarvis"` / `"Jarvis"`)
-  - Push-to-talk (`Ctrl+Space`), continuous conversation loop, and optional Whisper transcription (`/api/transcribe`)
-  - Natural Markdown-cleaned Text-to-Speech output with voice, rate, and pitch controls
-  - Fast-path deterministic voice commands (timers, weather, calculations, unit/currency conversions, notes, tasks, persistent memories, web launches, HUD/voice controls)
-- **Multi-Provider AI + Tool Calling (`lib/ai.ts`, `lib/tools.ts`)**:
-  - Supports **Google Gemini**, **Groq**, **OpenAI / Compatible**, **Anthropic Claude**, **OpenRouter**, **Ollama (local)**, and **JARVIS Neural Core** (built-in engine with live Open-Meteo weather, Wikipedia/DuckDuckGo knowledge lookup, safe math/units, timers, notes, tasks, and memories — works immediately even before adding an API key!).
-  - Configure & test API keys live in **Settings -> AI Providers** (encrypted at rest via AES-256-GCM).
-- **Full-Stack Persistence & APIs (`lib/db.ts`, `app/api/*`)**:
-  - MongoDB primary store with automatic `.jarvis-data/vault.json` local fallback if MongoDB is unavailable
-  - User auth (`login`, `register`, 1-click `Local Commander` session), conversation search/pin/rename/export, workspace CRUD (`/api/workspace`), settings (`/api/settings`), health telemetry (`/api/health`).
+- **Zero API Key Import Required**:
+  - **JARVIS Auto (`free/auto`)**: Smart auto-routing across instant live tools, Free All-AI Cloud models (**OpenAI GPT**, **Anthropic Claude**, **Google Gemini**, **DeepSeek**, **xAI Grok**, **Llama**, **Mistral**, **Qwen** via Puter.js), Pollinations keyless generation, and multi-source live knowledge synthesis (Wikipedia, DuckDuckGo, StackOverflow).
+- **Interactive Iridescent 3D Core (`components/JarvisCore3D.tsx`)**: Real-time Three.js `MeshPhysicalMaterial` liquid-chrome sculpture + tilted halo ring reactive to microphone and speech amplitude (`standby`, `wake`, `listening`, `thinking`, `speaking`).
+- **Voice Commands & TTS (`hooks/useJarvisVoice.ts`, `lib/commands.ts`)**: Wake word (`"Hey Jarvis"`), push-to-talk (`Ctrl+Space`), continuous hands-free mode, synthesized audio feedback chimes, and natural Markdown-cleaned TTS output.
+- **Full-Stack Persistence (`lib/db.ts`, `app/api/*`)**: Signed stateless session cookies, MongoDB / Upstash Redis / Vault fallback, conversation history (search, pin, rename, export Markdown), notes, tasks, memories, and live timers.
 
-## Running Live
+## Running Locally & Live
 
 ```bash
 npm install
 npm run dev       # http://localhost:3000
-```
-
-Run tests and production build check:
-
-```bash
-npm test
-npm run build
+npm test          # unit tests
+npm run build     # production build
 ```

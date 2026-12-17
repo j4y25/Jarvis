@@ -1,6 +1,6 @@
 import { matchVoiceCommand } from "./commands";
 import { buildSystemPrompt } from "./prompts";
-import { listAvailableModels, type ResolvedRuntimeConfig } from "./settings";
+import { type ResolvedRuntimeConfig } from "./settings";
 import {
   TOOL_DEFINITIONS,
   executeToolCall,
@@ -210,7 +210,7 @@ async function* runLocalCore(ctx: TurnContext): AsyncGenerator<StreamChunk> {
       type: "text",
       delta: `Online and ready, **${ctx.userName}**.${
         openCount > 0 ? ` You currently have **${openCount} open task${openCount === 1 ? "" : "s"}**.` : ""
-      } Speak a voice command, ask a question, or connect a Gemini / OpenAI / Groq / Anthropic / Ollama model in **Settings** for full deep reasoning.`,
+      } Ask anything, pick any free AI model (GPT, Claude, Gemini, DeepSeek, Grok) from the top selector, or speak a voice command.`,
     };
     return;
   }
@@ -226,7 +226,7 @@ async function* runLocalCore(ctx: TurnContext): AsyncGenerator<StreamChunk> {
         "- **Live Knowledge & Weather:** Ask *\"What's the weather in Tokyo?\"* or *\"Who was Alan Turing?\"*",
         "- **Timers, Notes, Tasks & Memory:** *\"Set a timer for 5 minutes\"*, *\"Add task deploy app\"*, *\"Remember that I use Next.js\"*",
         "- **Math, Units & Currency:** *\"Calculate 18% of 4250\"*, *\"Convert 100 USD to INR\"*",
-        "- **Frontier AI Models:** Open **Settings** (gear icon) and add a **Google Gemini**, **Groq**, **OpenAI**, **Anthropic**, or **Ollama** endpoint to unlock full coding and deep reasoning.",
+        "- **Free All-AI Models:** Switch effortlessly between **OpenAI GPT**, **Claude**, **Gemini**, **DeepSeek**, **Grok**, and **Pollinations** right in the top model selector — zero API key setup required.",
       ].join("\n"),
     };
     return;
@@ -263,9 +263,9 @@ async function* runLocalCore(ctx: TurnContext): AsyncGenerator<StreamChunk> {
     return;
   }
 
-  // Question lookup via Wikipedia/DuckDuckGo when user asks a factual question
+  // Question lookup via Wikipedia/DuckDuckGo/StackOverflow
   const questionTopic = lastUser
-    .replace(/^(?:who is|who was|what is|what are|tell me about|explain|define|search for)\s+/i, "")
+    .replace(/^(?:who is|who was|what is|what are|how does|how do|why is|tell me about|explain|define|search for)\s+/i, "")
     .replace(/\?+$/, "")
     .trim();
 
@@ -278,35 +278,33 @@ async function* runLocalCore(ctx: TurnContext): AsyncGenerator<StreamChunk> {
         type: "text",
         delta: `### ${d.title}\n\n${d.summary}${
           d.url ? `\n\n*Source: [${d.source}](${d.url})*` : ""
-        }\n\n> **Tip:** Connect a Gemini, OpenAI, Groq, Anthropic, or local Ollama model in **Settings** for multi-step coding, brainstorming, and custom analysis.`,
+        }`,
       };
       return;
     }
   }
 
-  // Friendly guidance when no cloud/local LLM is configured for open-ended reasoning
-  const { providers } = await listAvailableModels(ctx.userId);
-  const configuredOthers = providers.filter((p) => p.id !== "jarvis" && p.configured);
-  if (configuredOthers.length > 0) {
-    yield {
-      type: "text",
-      delta: `You're currently on **JARVIS Neural Core** (built-in commands & live lookup). Switch the model selector at the top to **${configuredOthers[0].models[0]}** for full generative AI responses on "${lastUser.slice(0, 80)}".`,
-    };
-  } else {
-    yield {
-      type: "text",
-      delta: [
-        `I received: **"${lastUser}"**`,
-        "",
-        `Right now I am running on **JARVIS Neural Core** (built-in voice commands, live weather, Wikipedia/knowledge lookup, math/currency, timers, notes, tasks, and memories) because no external LLM key or Ollama instance is connected yet.`,
-        "",
-        `To get frontier-grade reasoning, coding, and open-ended conversation:`,
-        `1. Click **Settings** (top-right gear icon) -> **AI Providers**.`,
-        `2. Paste a free/cloud key (**Google Gemini**, **Groq**, **OpenAI**, **Anthropic**, or **OpenRouter**) OR start **Ollama** locally.`,
-        `3. Select your new model from the top model dropdown and ask again!`,
-      ].join("\n"),
-    };
+  // Fallback free Pollinations lookup on server before guiding to Free All-AI models
+  try {
+    const pUrl = `https://text.pollinations.ai/${encodeURIComponent(lastUser)}?system=${encodeURIComponent(
+      `You are JARVIS, a crisp, brilliant AI assistant helping ${ctx.userName}.`
+    )}`;
+    const pRes = await fetch(pUrl, { signal: AbortSignal.timeout(10000) });
+    if (pRes.ok) {
+      const text = (await pRes.text()).trim();
+      if (text && !text.includes("Free limit reached")) {
+        yield { type: "text", delta: text };
+        return;
+      }
+    }
+  } catch {
+    /* ignore transient pollinations cooldown */
   }
+
+  yield {
+    type: "text",
+    delta: `I couldn't find an instant knowledge match for **"${lastUser}"** on the offline fast-path right now. Select any **Free All-AI** model (**GPT-4o**, **Claude**, **Gemini**, **DeepSeek**, **Grok**) in the top model dropdown or click **Activate All-AI** for full generative reasoning.`,
+  };
 }
 
 // --- OpenAI-Compatible Streaming + Native Tool Loop (OpenAI, Groq, OpenRouter) ---

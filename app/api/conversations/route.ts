@@ -1,6 +1,7 @@
-import { db, dbStatus, validId } from "@/lib/db";
+import { db, dbStatus, makeId, validId } from "@/lib/db";
 import { currentUserProfile, fail, sameOrigin } from "@/lib/auth";
 import { getUserSettingsPublic, listAvailableModels } from "@/lib/settings";
+import type { ClientAction, Msg, ToolTrace } from "@/lib/types";
 
 export async function GET(req: Request) {
   const user = await currentUserProfile();
@@ -68,6 +69,74 @@ export async function GET(req: Request) {
     usage: { used: Number(usageDoc?.n ?? 0), limit },
     db: dbInfo,
   });
+}
+
+export async function POST(req: Request) {
+  const user = await currentUserProfile();
+  if (!user || !sameOrigin(req)) return fail("Sign in again.", 401);
+  const userId = user._id;
+  const body = (await req.json().catch(() => ({}))) as {
+    id?: string | null;
+    model?: string;
+    userContent?: string;
+    assistantContent?: string;
+    tools?: ToolTrace[];
+    actions?: ClientAction[];
+    latencyMs?: number;
+    trimToIndex?: number;
+  };
+  const userContent = String(body.userContent ?? "").trim();
+  const assistantContent = String(body.assistantContent ?? "").trim();
+  if (!userContent || !assistantContent) return fail("Message content required.");
+
+  const d = await db();
+  const convos = d.collection("conversations");
+  const existing =
+    body.id && validId(body.id) ? await convos.findOne({ _id: body.id, userId }) : null;
+  const convoId = existing?._id ? String(existing._id) : body.id && validId(body.id) ? body.id : makeId();
+
+  if (
+    existing &&
+    typeof body.trimToIndex === "number" &&
+    body.trimToIndex >= 0 &&
+    Array.isArray(existing.messages) &&
+    body.trimToIndex <= existing.messages.length
+  ) {
+    await convos.updateOne(
+      { _id: convoId, userId },
+      { $set: { messages: existing.messages.slice(0, body.trimToIndex) } }
+    );
+  }
+
+  const day = new Date().toISOString().slice(0, 10);
+  await d
+    .collection("usage")
+    .findOneAndUpdate({ _id: `${userId}:${day}` }, { $inc: { n: 1 } }, { upsert: true });
+
+  const now = new Date().toISOString();
+  const userMsg: Msg = { id: makeId(), role: "user", content: userContent, createdAt: now };
+  const assistantMsg: Msg = {
+    id: makeId(),
+    role: "assistant",
+    content: assistantContent,
+    createdAt: now,
+    model: body.model || "free/auto",
+    tools: body.tools?.length ? body.tools : undefined,
+    actions: body.actions?.length ? body.actions : undefined,
+    latencyMs: body.latencyMs,
+  };
+
+  await convos.updateOne(
+    { _id: convoId, userId },
+    {
+      $push: { messages: { $each: [userMsg, assistantMsg] } },
+      $set: { updatedAt: new Date(), model: assistantMsg.model },
+      $setOnInsert: { title: userContent.slice(0, 64), pinned: false },
+    },
+    { upsert: true }
+  );
+
+  return Response.json({ ok: true, id: convoId });
 }
 
 export async function PATCH(req: Request) {
